@@ -22,6 +22,11 @@ on:
       check_sha256:
         description: The SHA-256 of update-check.zip
         required: true
+      parts:
+        description: Before a release, or the banner once the update feed names the new version
+        type: choice
+        options: [before, banner]
+        default: before
 
 permissions:
   contents: write
@@ -32,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [update, by-hand]
+        part: ${{ fromJSON(inputs.parts == 'banner' && '["banner"]' || '["update","by-hand"]') }}
     runs-on: windows-latest
     timeout-minutes: 45
     env:
