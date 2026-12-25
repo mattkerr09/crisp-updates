@@ -1,0 +1,101 @@
+name: windows-update-walk
+run-name: Windows update walk ${{ inputs.from_version }} to ${{ inputs.version }} ${{ inputs.sha256 }} ${{ inputs.check_sha256 }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: The draft release with both signed installers and the check, like walk-1
+        required: true
+      from_version:
+        description: The version buyers have now, like 1.0.1
+        required: true
+      from_sha256:
+        description: That installer's SHA-256
+        required: true
+      version:
+        description: The new version, like 1.0.2
+        required: true
+      sha256:
+        description: The new installer's SHA-256
+        required: true
+      check_sha256:
+        description: The SHA-256 of update-check.zip
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    name: ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [update, by-hand]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CRISP_NO_COUNTS: "1"
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          token: ""
+
+      - name: Both signed installers and the check, by their hashes
+        id: setup
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+          FROM: ${{ inputs.from_version }}
+          FROM_WANT: ${{ inputs.from_sha256 }}
+          VERSION: ${{ inputs.version }}
+          WANT: ${{ inputs.sha256 }}
+          WANT_CHECK: ${{ inputs.check_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT" =~ ^walk-[0-9]+$ ]] || { echo "::error::not a walk draft"; exit 1; }
+          [[ "$FROM" =~ ^1\.0\.[0-9]+$ && "$VERSION" =~ ^1\.0\.[0-9]+$ ]] || { echo "::error::not a version"; exit 1; }
+          [[ "$FROM_WANT" =~ ^[0-9a-f]{64}$ && "$WANT" =~ ^[0-9a-f]{64}$ && "$WANT_CHECK" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::not a SHA-256"; exit 1; }
+          test "$(gh release view "$DRAFT" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = "true" || { echo "::error::not a draft"; exit 1; }
+          d="$(cygpath -u "$RUNNER_TEMP")/setup"
+          mkdir -p "$d"
+          old="Crisp_${FROM}_x64-setup.exe"
+          new="Crisp_${VERSION}_x64-setup.exe"
+          gh release download "$DRAFT" -R "$GITHUB_REPOSITORY" --pattern "$old" --pattern "$new" --pattern update-check.zip --dir "$d"
+          same() {
+            got=$(sha256sum < "$d/$1" | cut -d" " -f1)
+            test "$got" = "$2" || { echo "::error::$1 is $got, not $2"; exit 1; }
+            echo "$1 sha256 $got"
+          }
+          same "$old" "$FROM_WANT"
+          same "$new" "$WANT"
+          same update-check.zip "$WANT_CHECK"
+          7z x -y "-o$(cygpath -w "$GITHUB_WORKSPACE")" "$(cygpath -w "$d/update-check.zip")" > /dev/null
+          echo "old=$(cygpath -w "$d/$old")" >> "$GITHUB_OUTPUT"
+          echo "new=$(cygpath -w "$d/$new")" >> "$GITHUB_OUTPUT"
+          echo "old_build=${FROM##*.}" >> "$GITHUB_OUTPUT"
+          echo "new_build=${VERSION##*.}" >> "$GITHUB_OUTPUT"
+
+      - name: The walk
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pillow
+          python scripts/windows_update_walk.py --part '${{ matrix.part }}' --from-setup '${{ steps.setup.outputs.old }}' --from-build '${{ steps.setup.outputs.old_build }}' --setup '${{ steps.setup.outputs.new }}' --build '${{ steps.setup.outputs.new_build }}' --out "$env:RUNNER_TEMP\update-walk"
+
+      - name: Put the results into the draft
+        if: always() && steps.setup.outcome == 'success'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+          PART: ${{ matrix.part }}
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP 'update-walk'
+          if (-not (Test-Path $d)) { Write-Host "::error::no results were written"; exit 1 }
+          $zip = Join-Path $env:RUNNER_TEMP "update-result-$($env:GITHUB_RUN_ID)-$($env:PART).zip"
+          Compress-Archive -Path (Join-Path $d '*') -DestinationPath $zip
+          gh release upload $env:DRAFT $zip -R $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::the results could not be stored"; exit 1 }
