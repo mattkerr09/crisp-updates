@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.parts == 'banner' && '["banner"]' || '["update","by-hand"]') }}
+        part: ${{ fromJSON(inputs.parts == 'banner' && '["banner"]' || '["update","by-hand","stopped","certificate"]') }}
     runs-on: windows-latest
     timeout-minutes: 45
     env:
