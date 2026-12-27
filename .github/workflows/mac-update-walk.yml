@@ -1,0 +1,79 @@
+name: mac-update-walk
+run-name: Mac update walk ${{ inputs.from_version }} to ${{ inputs.version }} ${{ inputs.sha256 }} ${{ inputs.check_sha256 }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: The draft release with both signed archives and the check, like walk-1
+        required: true
+      from_version:
+        description: The version buyers have now, like 1.0.1
+        required: true
+      from_sha256:
+        description: That archive's SHA-256
+        required: true
+      version:
+        description: The new version, like 1.0.2
+        required: true
+      sha256:
+        description: The new archive's SHA-256
+        required: true
+      check_sha256:
+        description: The SHA-256 of mac-update-check.zip
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    name: ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [idle, finish, anyway]
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      CRISP_NO_COUNTS: "1"
+      OLD: ${{ inputs.from_version }}
+      NEW: ${{ inputs.version }}
+      PART: ${{ matrix.part }}
+    steps:
+      - name: Both signed archives and the check, by their hashes
+        id: setup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+          OLD_WANT: ${{ inputs.from_sha256 }}
+          WANT: ${{ inputs.sha256 }}
+          WANT_CHECK: ${{ inputs.check_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT" =~ ^walk-[0-9]+$ ]] || { echo "::error::not a walk draft"; exit 1; }
+          [[ "$OLD" =~ ^1\.0\.[0-9]+$ && "$NEW" =~ ^1\.0\.[0-9]+$ ]] || { echo "::error::not a version"; exit 1; }
+          [[ "$OLD_WANT" =~ ^[0-9a-f]{64}$ && "$WANT" =~ ^[0-9a-f]{64}$ && "$WANT_CHECK" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::not a SHA-256"; exit 1; }
+          test "$(gh release view "$DRAFT" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = "true" || { echo "::error::not a draft"; exit 1; }
+          d="$RUNNER_TEMP/setup"; mkdir -p "$d" "$RUNNER_TEMP/check" "$RUNNER_TEMP/approved" "$RUNNER_TEMP/out"
+          gh release download "$DRAFT" -R "$GITHUB_REPOSITORY" --dir "$d" --pattern "Crisp-$OLD.app.tar.gz" --pattern "Crisp-$NEW.app.tar.gz" --pattern "Crisp-$NEW.app.tar.gz.sig" --pattern mac-update-check.zip
+          echo "$OLD_WANT  $d/Crisp-$OLD.app.tar.gz" | shasum -a 256 -c -
+          echo "$WANT  $d/Crisp-$NEW.app.tar.gz" | shasum -a 256 -c -
+          echo "$WANT_CHECK  $d/mac-update-check.zip" | shasum -a 256 -c -
+          ditto -x -k "$d/mac-update-check.zip" "$RUNNER_TEMP/check"
+          tar -xzf "$d/Crisp-$OLD.app.tar.gz" -C /Applications
+          tar -xzf "$d/Crisp-$NEW.app.tar.gz" -C "$RUNNER_TEMP/approved"
+
+      - name: The walk
+        run: sh "$RUNNER_TEMP/check/start.sh" "$PART"
+
+      - name: Put the results into the draft
+        if: always() && steps.setup.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          z="$RUNNER_TEMP/mac-update-result-$GITHUB_RUN_ID-$PART.zip"
+          ditto -c -k "$RUNNER_TEMP/out" "$z"
+          gh release upload "$DRAFT" "$z" -R "$GITHUB_REPOSITORY"
