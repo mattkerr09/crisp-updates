@@ -97,12 +97,12 @@ jobs:
           $bad = 0
           if ($rc -ne 0) { Write-Host "::error::boxes exited $rc"; $bad++ }
           if ($lines.Count -ne 3) { Write-Host "::error::boxes printed $($lines.Count) lines for 3 images"; $bad++ }
-          foreach ($l in $lines) { if ($l -notmatch $fmt) { Write-Host "::error::not a boxes line: '$l'"; $bad++ } }
+          foreach ($l in @($lines | Select-Object -First 2)) { if ($l -notmatch $fmt) { Write-Host "::error::not a boxes line: '$l'"; $bad++ } }
           $n = if ($lines.Count -ge 1) { [int]($lines[0] -split ' ')[0] } else { 0 }
           if ($n -lt 1) { Write-Host "::error::no face found in the 1906 frame (line 1: '$($lines[0])')"; $bad++ }
           else { Write-Host "FACES FOUND in the 1906 frame: $n" }
           if ($lines.Count -ge 2 -and $lines[1] -ne '0') { Write-Host "::error::the faceless frame got boxes: '$($lines[1])'"; $bad++ }
-          if ($lines.Count -ge 3 -and $lines[2] -ne '0') { Write-Host "::error::a file that is not an image got '$($lines[2])', not 0"; $bad++ }
+          if ($lines.Count -ge 3 -and $lines[2] -ne '-1') { Write-Host "::error::a file that is not an image got '$($lines[2])', not -1"; $bad++ }
           $de = @(& $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& { [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]'de-DE'; 'culture ' + (1.5).ToString(); & '$ps1' boxes '$face' }")
           Write-Host "de-DE: $($de -join ' | ')"
           $cul = @($de | Where-Object { $_ -like 'culture *' })
@@ -113,9 +113,10 @@ jobs:
           & $ff -v error -y -loop 1 -i $face -t 20 -vf 'fps=5,scale=640:-2' -q:v 3 (Join-Path $dir 's_%06d.jpg')
           $many = @(Get-ChildItem $dir -Filter 's_*.jpg' | Sort-Object Name | ForEach-Object FullName)
           $t = Measure-Command { $script:mlines = @(& $ps @run boxes @many); $script:rc = $LASTEXITCODE }
-          $hit = @($mlines | Where-Object { $_ -ne '0' }).Count
+          $hit = @($mlines | Where-Object { $_ -match $fmt -and $_ -ne '0' }).Count
           Write-Host ("100-image call: {0} images, {1} lines, {2} with faces, exit {3}, {4:N2} s, {5:N0} ms per image (start-up included)" -f $many.Count, $mlines.Count, $hit, $rc, $t.TotalSeconds, (1000 * $t.TotalSeconds / [math]::Max(1, $many.Count)))
           if ($rc -ne 0 -or $mlines.Count -ne $many.Count) { Write-Host "::error::the 100-image call returned $($mlines.Count) lines for $($many.Count) images, exit $rc"; $bad++ }
+          if ($hit -ne $many.Count) { Write-Host "::error::only $hit of $($many.Count) copies of the 1906 frame got a face"; $bad++ }
           if ($bad -gt 0) { exit 1 }
           exit 0
 
