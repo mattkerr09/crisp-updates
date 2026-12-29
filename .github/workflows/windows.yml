@@ -1,0 +1,59 @@
+name: Windows checks
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Draft number
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  checks:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Prepare
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ inputs.draft }}
+        run: |
+          try {
+            if ($env:NUMBER -cnotmatch '^[0-9]{1,9}$') { exit 1 }
+            $tag = "walk-$env:NUMBER"
+            $draft = gh release view $tag -R $env:GITHUB_REPOSITORY --json isDraft --jq .isDraft 2>$null
+            if ($LASTEXITCODE -ne 0 -or $draft -ne 'true') { exit 1 }
+            gh release download $tag -R $env:GITHUB_REPOSITORY --pattern check.zip *> $null
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            if ((Get-FileHash check.zip -Algorithm SHA256).Hash -ne 'f732b1dfbd5a392f9adb7c664fb3e4edc4474a0777b8823c57fc413aeae35e01') { exit 1 }
+            Expand-Archive check.zip .\bundle
+          } catch { exit 1 }
+
+      - name: Check
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          try {
+            & powershell.exe -NoProfile -NonInteractive -File .\bundle\run.ps1 *> $null
+            $code = $LASTEXITCODE
+            $bits = [IO.File]::ReadAllText((Join-Path $pwd 'status'), [Text.Encoding]::UTF8)
+            if ($bits -cnotmatch '\A[01]{20}\z') { exit 1 }
+            $passed = 0
+            for ($i = 0; $i -lt $bits.Length; $i++) {
+              $word = 'failed'
+              if ($bits[$i] -eq '1') { $word = 'passed'; $passed++ }
+              Write-Host ('check {0:00} {1}' -f ($i+1), $word)
+            }
+            Write-Host 'Cannot show automatic sign-in, the NVIDIA driver, restart or the card itself.'
+            Write-Host "$passed passed, $($bits.Length - $passed) failed"
+            if ($code -ne 0 -or $passed -ne $bits.Length) { exit 1 }
+          } catch { exit 1 }
+
+      - name: Store
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: results
+          path: proof.bin
+          if-no-files-found: error
