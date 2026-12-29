@@ -26,7 +26,7 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $draft -ne 'true') { exit 1 }
             gh release download $tag -R $env:GITHUB_REPOSITORY --pattern check.zip *> $null
             if ($LASTEXITCODE -ne 0) { exit 1 }
-            if ((Get-FileHash check.zip -Algorithm SHA256).Hash -ne 'f732b1dfbd5a392f9adb7c664fb3e4edc4474a0777b8823c57fc413aeae35e01') { exit 1 }
+            if ((Get-FileHash check.zip -Algorithm SHA256).Hash -ne 'f4a20c513395af669c481c6d6f51fee95c3d0572e4409235eadc9b9efd7b6d07') { exit 1 }
             Expand-Archive check.zip .\bundle
           } catch { exit 1 }
 
